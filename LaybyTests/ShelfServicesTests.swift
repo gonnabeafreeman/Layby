@@ -73,7 +73,7 @@ struct ShelfServicesTests {
 
         let stackMenu = services.quickActionsMenu(quickLookEnabled: true, quickLookAction: {})
         #expect(stackMenu.items.count == 11)
-        #expect(stackMenu.items[0...2].map(\.title) == ["用…打开", "在 Finder 中显示", "快速查看"].map(L10n.text))
+        #expect(stackMenu.items[0...2].map(\.title) == ["用…打开", "在访达中显示", "快速查看"].map(L10n.text))
         #expect(stackMenu.items[0...2].allSatisfy { $0.image != nil })
         #expect(stackMenu.items[3].isSeparatorItem)
         #expect(stackMenu.items[4...5].map(\.title) == [shareOne.title, shareTwo.title])
@@ -98,7 +98,7 @@ struct ShelfServicesTests {
         }
 
         let context = try #require(services.contextMenu(for: store.items[0].id, preview: { _ in }))
-        #expect(context.items[0...2].map(\.title) == ["用…打开", "在 Finder 中显示", "快速查看"].map(L10n.text))
+        #expect(context.items[0...2].map(\.title) == ["用…打开", "在访达中显示", "快速查看"].map(L10n.text))
         #expect(context.items[3].isSeparatorItem)
         #expect(context.items[4...5].map(\.title) == [shareOne.title, shareTwo.title])
         #expect(context.items[6].isSeparatorItem)
@@ -128,7 +128,7 @@ struct ShelfServicesTests {
         defer { services.stop(); store.clear() }
 
         let menu = services.quickActionsMenu(quickLookEnabled: true, quickLookAction: {})
-        #expect(menu.items.map(\.title) == [L10n.text("在 Finder 中显示"), L10n.text("快速查看"), "",
+        #expect(menu.items.map(\.title) == [L10n.text("在访达中显示"), L10n.text("快速查看"), "",
             L10n.text("复制到剪贴板"), L10n.text("从剪贴板粘贴"), "", L10n.text("服务")])
         #expect(menu.items[2].isSeparatorItem)
         #expect(!menu.items.contains { $0.title == L10n.text("用…打开") })

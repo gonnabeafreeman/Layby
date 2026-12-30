@@ -176,7 +176,7 @@ final class ShelfServicesController: NSObject, @MainActor NSServicesMenuRequesto
         let selection = items
         let urls = sharingURLs(for: selection)
 
-        let finder = ShelfMenuAction("在 Finder 中显示", enabled: urls != nil) {
+        let finder = ShelfMenuAction("在访达中显示", enabled: urls != nil) {
             if let urls { NSWorkspace.shared.activateFileViewerSelecting(urls) }
         }
         // Prefer Finder's real app icon, matching the Finder command itself.

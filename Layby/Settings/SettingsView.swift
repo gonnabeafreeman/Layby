@@ -116,11 +116,11 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } header: {
-                Text(L10n.text("拖出文件到 Finder"))
+                Text(L10n.text("拖出文件到访达"))
             } footer: {
                 Text(L10n.text(settings.dragOutAction == .copy
-                    ? "普通拖出会复制文件；按住快捷键时只能拖到 Finder。临时文件不支持移动原件。"
-                    : "仅拖到 Finder 时移动原文件，拖到其他磁盘可能仍会复制；拖到其他应用始终复制。临时文件始终复制。"))
+                    ? "普通拖出会复制文件；按住快捷键时只能拖到访达。临时文件不支持移动原件。"
+                    : "仅拖到访达时移动原文件，拖到其他磁盘可能仍会复制；拖到其他应用始终复制。临时文件始终复制。"))
             }
             Section {
                 LabeledContent(L10n.text("已识别的拖拽"), value: L10n.format("%d 次", coordinator.observation.observedDragCount))

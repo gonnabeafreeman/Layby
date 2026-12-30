@@ -22,7 +22,7 @@ struct ShelfView: View {
 
     private var accent: Color { shelfAccentColor }
     private var moveHint: String {
-        L10n.format(settings.dragOutAction == .copy ? "按住 %@ 拖到 Finder 以移动原文件" : "拖到 Finder 会移动原文件，按住 %@ 改为复制",
+        L10n.format(settings.dragOutAction == .copy ? "按住 %@ 拖到访达以移动原文件" : "拖到访达会移动原文件，按住 %@ 改为复制",
                     settings.moveShortcut.symbols)
     }
     private var countLabel: String { L10n.fileCount(store.items.count) }
