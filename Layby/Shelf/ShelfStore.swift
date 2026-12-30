@@ -82,6 +82,8 @@ final class ShelfStore {
     @ObservationIgnored private var imports: [UUID: NSFilePromiseReceiver] = [:]
     @ObservationIgnored private var importTimeouts: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var thumbnails: [UUID: QLThumbnailGenerator.Request] = [:]
+    /// Items whose move has been accepted but not yet observed, keyed to the owning drag.
+    @ObservationIgnored private var moveWatches: [UUID: UUID] = [:]
     @ObservationIgnored private var receivedSequences: [Int] = []
     @ObservationIgnored private var noticeDismissal: Task<Void, Never>?
     @ObservationIgnored private let noticeDuration: Duration
@@ -204,6 +206,7 @@ final class ShelfStore {
             if let request = thumbnails.removeValue(forKey: id) { QLThumbnailGenerator.shared.cancel(request) }
             imports.removeValue(forKey: id)
             importTimeouts.removeValue(forKey: id)?.cancel()
+            moveWatches.removeValue(forKey: id)
         }
         items.removeAll { ids.contains($0.id) }
         selection.subtract(ids)
@@ -218,6 +221,7 @@ final class ShelfStore {
         importTimeouts.values.forEach { $0.cancel() }
         importTimeouts.removeAll()
         imports.removeAll()
+        moveWatches.removeAll()
         selection.removeAll()
         isDropTargeted = false
         notice = nil
@@ -285,65 +289,92 @@ final class ShelfStore {
         notice = L10n.format("已复制 %d 个文件", urls.count)
     }
 
-    /// On a move, AppKit reports that the destination performed its side of the
-    /// transfer. Finder may have moved the file already; otherwise the source
-    /// must remove its original, but only if it is still the same file.
-    func reconcileMovedDrag(_ dragged: [ShelfItem], operation: NSDragOperation, attempts: Int = 12) {
-        guard !dragged.isEmpty else { return }
+    /// AppKit reports a move as soon as the destination accepts the drop. Finder may
+    /// still be copying across volumes or asking how to resolve a name conflict, so
+    /// the destination alone owns the original: Layby never deletes it, and only drops
+    /// the shelf item once the file has left its old path.
+    func reconcileMovedDrag(_ dragged: [ShelfItem], operation: NSDragOperation, attempts: Int = 12,
+                            pollInterval: Duration = .seconds(1)) {
+        let originals = dragged.filter { !$0.isManaged && $0.url != nil }
+        guard !originals.isEmpty else { return }
         guard operation.contains(.move) else {
             if operation != [] { notice = L10n.text("原文件未发生移动") }
             return
         }
-        Task { [weak self, dragged] in
-            guard let self else { return }
-            // Give Finder a chance to finish an asynchronous cross-volume move.
-            let checkCount = max(1, attempts)
-            for attempt in 0..<checkCount {
-                if dragged.allSatisfy({ self.sourceHasMoved($0) }) { break }
-                if attempt + 1 < checkCount { try? await Task.sleep(for: .milliseconds(250)) }
-            }
-            for entry in dragged where !self.sourceHasMoved(entry) {
-                await self.removeOriginalAfterMove(entry)
-            }
-            let moved = dragged.filter { self.sourceHasMoved($0) }
-            let rootIDs = Set(moved.map(\.id)).intersection(self.items.map(\.id))
-            if !rootIDs.isEmpty { self.remove(rootIDs) }
-            if moved.contains(where: { !rootIDs.contains($0.id) }), self.isBrowsingFolder { self.reloadFolder() }
-            if moved.isEmpty {
-                self.notice = L10n.text("移动未完成；原文件仍在原位置。")
-            } else if moved.count == dragged.count {
-                self.notice = L10n.format("已移动 %d 个文件", moved.count)
-            } else {
-                self.notice = L10n.format("已移动 %d 个文件；其余原文件仍在原位置。", moved.count)
-            }
-            if !rootIDs.isEmpty, self.items.isEmpty { self.onEmptiedByMove?() }
+        var move = PendingMove(items: originals, attempts: max(1, attempts), pollInterval: pollInterval)
+        // Dragging an item again hands it over to the newer move.
+        for item in originals { moveWatches[item.id] = move.id }
+        Task { [weak self] in
+            while let delay = await self?.advance(&move) { try? await Task.sleep(for: delay) }
         }
     }
 
-    private func sourceHasMoved(_ item: ShelfItem) -> Bool {
-        guard !item.isManaged, let url = item.url else { return false }
-        guard FileManager.default.fileExists(atPath: url.path) else { return true }
-        guard let identity = item.identity, let current = try? FileMetadata.read(url) else { return false }
-        return current.identity != identity
+    private struct PendingMove {
+        let id = UUID()
+        var items: [ShelfItem]
+        let attempts: Int
+        let pollInterval: Duration
+        var checks = 0
+        var movedCount = 0
     }
 
-    private func removeOriginalAfterMove(_ item: ShelfItem) async {
-        guard !item.isManaged, let url = item.url, let identity = item.identity,
-              let lease = item.lease else { return }
+    /// Returns the delay before the next check, or nil when nothing is left to watch.
+    /// There is no deadline because a Finder dialog can stay open indefinitely; the
+    /// watch ends when the item leaves the shelf for any reason.
+    private func advance(_ move: inout PendingMove) async -> Duration? {
+        move.checks += 1
+        let settling = move.checks <= move.attempts
+        let gone = await departedOriginals(move.items, acceptingReplacements: settling)
+        // The shelf may have changed while the file system was being checked.
+        let watchID = move.id
+        move.items.removeAll { moveWatches[$0.id] != watchID }
+        let moved = move.items.filter { gone.contains($0.id) }
+        move.items.removeAll { gone.contains($0.id) }
+        move.movedCount += moved.count
+        moved.forEach { moveWatches[$0.id] = nil }
+
+        let rootIDs = Set(moved.map(\.id)).intersection(items.map(\.id))
+        if !rootIDs.isEmpty { remove(rootIDs) }
+        if moved.count > rootIDs.count, isBrowsingFolder { reloadFolder() }
+        // Folder children are only worth watching while their listing is on screen.
+        for item in move.items where !isListed(item) { moveWatches[item.id] = nil }
+        move.items.removeAll { moveWatches[$0.id] != watchID }
+
+        if move.items.isEmpty {
+            if !moved.isEmpty { notice = L10n.format("已移动 %d 个文件", move.movedCount) }
+        } else if move.checks == move.attempts || (!settling && !moved.isEmpty) {
+            notice = move.movedCount == 0
+                ? L10n.text("移动尚未完成；原文件仍在原位置。")
+                : L10n.format("已移动 %d 个文件；其余原文件仍在原位置。", move.movedCount)
+        }
+        if !rootIDs.isEmpty, items.isEmpty { onEmptiedByMove?() }
+        guard !move.items.isEmpty else { return nil }
+        return move.checks < move.attempts ? .milliseconds(250) : move.pollInterval
+    }
+
+    private func isListed(_ item: ShelfItem) -> Bool {
+        if items.contains(where: { $0.id == item.id }) { return true }
+        guard isBrowsingFolder else { return false }
+        // Reloading a folder assigns new row IDs, so match children by location.
+        return folderBrowser.isLoading || folderBrowser.items.contains {
+            $0.url?.standardizedFileURL == item.url?.standardizedFileURL
+        }
+    }
+
+    /// Right after a drop, a different file at the old path means the original moved and
+    /// was replaced. Later on it more likely means an editor saved the file atomically.
+    private func departedOriginals(_ candidates: [ShelfItem], acceptingReplacements: Bool) async -> Set<UUID> {
+        let probes = candidates.compactMap { item in item.url.map { (id: item.id, url: $0, identity: item.identity) } }
         let queue = inspectionQueue
-        let result: Result<Void, Error> = await withCheckedContinuation { continuation in
-            queue.addOperation { [lease] in
-                continuation.resume(returning: Result {
-                    _ = lease // Retain the security scope until the file operation ends.
-                    guard FileManager.default.fileExists(atPath: url.path) else { return }
-                    let current = try FileMetadata.read(url)
-                    guard current.identity == identity else { return }
-                    try FileManager.default.removeItem(at: url)
-                })
+        return await withCheckedContinuation { continuation in
+            queue.addOperation {
+                continuation.resume(returning: Set(probes.filter { probe in
+                    guard FileManager.default.fileExists(atPath: probe.url.path) else { return true }
+                    guard acceptingReplacements, let identity = probe.identity,
+                          let current = try? FileMetadata.read(probe.url) else { return false }
+                    return current.identity != identity
+                }.map(\.id)))
             }
-        }
-        if case .failure(let error) = result, FileManager.default.fileExists(atPath: url.path) {
-            Logger.files.error("Move source cleanup failed: \(error.localizedDescription, privacy: .private)")
         }
     }
 

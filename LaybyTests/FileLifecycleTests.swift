@@ -177,7 +177,7 @@ struct FileLifecycleTests {
         #expect(store.dragItems(for: .all).count == 1)
     }
 
-    @Test func moveDragRemovesOriginalOnlyAfterDestinationReportsMove() async throws {
+    @Test func moveDragRemovesItemOnlyAfterDestinationMovesOriginal() async throws {
         let root = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appendingPathComponent("source.txt")
@@ -194,7 +194,7 @@ struct FileLifecycleTests {
         #expect(store.items.count == 1)
         #expect(FileManager.default.fileExists(atPath: source.path))
         // Stand in for Finder's completed destination-side transfer.
-        try FileManager.default.copyItem(at: source, to: destination)
+        try FileManager.default.moveItem(at: source, to: destination)
         store.reconcileMovedDrag([entry], operation: .move, attempts: 1)
         for _ in 0..<50 where !store.items.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
         #expect(store.items.isEmpty)
@@ -219,12 +219,14 @@ struct FileLifecycleTests {
         store.reconcileMovedDrag([first, last], operation: .copy, attempts: 1)
         store.reconcileMovedDrag([first, last], operation: [], attempts: 1)
         store.notice = nil
+        try FileManager.default.removeItem(at: #require(first.url))
         store.reconcileMovedDrag([first], operation: .move, attempts: 1)
         // The notice is published after removal, once reconciliation has settled.
         for _ in 0..<100 where store.notice == nil { try? await Task.sleep(for: .milliseconds(10)) }
         #expect(store.items.map(\.id) == [last.id])
         #expect(emptied == 0)
 
+        try FileManager.default.removeItem(at: #require(last.url))
         store.reconcileMovedDrag([last], operation: .move, attempts: 1)
         for _ in 0..<100 where emptied == 0 { try? await Task.sleep(for: .milliseconds(10)) }
         #expect(store.items.isEmpty)
@@ -237,6 +239,59 @@ struct FileLifecycleTests {
         store.remove(Set(store.items.map(\.id)))
         #expect(store.items.isEmpty)
         #expect(emptied == 1)
+    }
+
+    /// Finder accepts the drop first, then asks about a name conflict for as long as it takes.
+    @Test func unresolvedMoveKeepsOriginalsUntilDestinationFinishes() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = ["a.txt", "b.txt"].map { root.appendingPathComponent($0) }
+        for file in files { try Data(file.lastPathComponent.utf8).write(to: file) }
+        let store = ShelfStore(managedFiles: ManagedFileStore(root: root.appendingPathComponent("managed")),
+                               noticeDuration: .seconds(10))
+        var emptied = 0
+        store.onEmptiedByMove = { emptied += 1 }
+        store.add(files)
+        await settle(store)
+
+        store.reconcileMovedDrag(store.items, operation: .move, attempts: 1, pollInterval: .milliseconds(10))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+        #expect(store.items.count == 2)
+        // Saving atomically replaces the file but does not complete the move.
+        try Data("edited".utf8).write(to: files[1], options: .atomic)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(store.items.count == 2)
+
+        try FileManager.default.moveItem(at: files[0], to: root.appendingPathComponent("a 2.txt"))
+        for _ in 0..<100 where store.items.count == 2 { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.items.map(\.name) == ["b.txt"])
+        #expect(try String(contentsOf: files[1], encoding: .utf8) == "edited")
+        #expect(emptied == 0)
+
+        try FileManager.default.moveItem(at: files[1], to: root.appendingPathComponent("b 2.txt"))
+        for _ in 0..<100 where emptied == 0 { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.items.isEmpty)
+        #expect(emptied == 1)
+    }
+
+    @Test func clearingTheShelfEndsAnUnresolvedMove() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("file.txt")
+        try Data("file".utf8).write(to: file)
+        let store = ShelfStore(managedFiles: ManagedFileStore(root: root.appendingPathComponent("managed")))
+        var emptied = 0
+        store.onEmptiedByMove = { emptied += 1 }
+        store.add([file])
+        await settle(store)
+        store.reconcileMovedDrag(store.items, operation: .move, attempts: 1, pollInterval: .milliseconds(10))
+        try await Task.sleep(for: .milliseconds(50))
+        store.clear()
+        try FileManager.default.moveItem(at: file, to: root.appendingPathComponent("moved.txt"))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(emptied == 0)
+        #expect(store.notice == nil)
     }
 
     @Test func moveDragDoesNotDeleteAReplacementAtTheOldPath() async throws {

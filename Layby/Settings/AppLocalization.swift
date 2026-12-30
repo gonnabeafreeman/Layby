@@ -119,7 +119,7 @@ final class L10n {
         "已加入支持的文件，其他内容已跳过。": "Supported files added. Other content was skipped.",
         "已复制 %d 个文件": "Copied %d files",
         "已移动 %d 个文件": "Moved %d files",
-        "移动未完成；原文件仍在原位置。": "The move did not finish; the originals remain in place.",
+        "移动尚未完成；原文件仍在原位置。": "The move has not finished yet; the originals are still in place.",
         "已移动 %d 个文件；其余原文件仍在原位置。": "Moved %d files; the remaining originals are still in place.",
         "原文件未发生移动": "Original files were not moved.",
         "来源应用生成的临时文件不能移动原件；松开移动键后可复制拖出。": "A temporary file from another app cannot move its original. Release the move key to drag out a copy.",

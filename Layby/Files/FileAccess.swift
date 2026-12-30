@@ -47,6 +47,10 @@ struct FileMetadata: Sendable {
     let byteCount: Int64?
 
     static func read(_ url: URL) throws -> Self {
+        // URL caches resource values, and off the main run loop nothing clears them, so
+        // a file replaced at the same path would keep reporting its old identity.
+        var url = url
+        url.removeAllCachedResourceValues()
         let values = try url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .fileResourceIdentifierKey, .volumeIdentifierKey])
         let identity: String
         if let fileID = values.fileResourceIdentifier, let volumeID = values.volumeIdentifier {
