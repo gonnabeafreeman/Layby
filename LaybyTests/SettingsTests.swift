@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import LaybyKit
 
@@ -28,6 +28,7 @@ struct SettingsTests {
         #expect(settings.menuBarEnabled)
         #expect(settings.automaticUpdateChecksEnabled)
         #expect(settings.moveShortcut == .commandShift)
+        #expect(settings.dragOutAction == .copy)
         var changes = 0
         settings.onChange = { changes += 1 }
         settings.language = .english
@@ -39,6 +40,7 @@ struct SettingsTests {
         settings.menuBarEnabled = false
         settings.automaticUpdateChecksEnabled = false
         settings.moveShortcut = .commandOption
+        settings.dragOutAction = .move
         let restored = AppSettings(defaults: defaults)
         #expect(restored.language == .english)
         #expect(!restored.shakeEnabled && !restored.modifierEnabled)
@@ -46,7 +48,8 @@ struct SettingsTests {
         #expect(restored.topEdgeEnabled)
         #expect(!restored.menuBarEnabled && !restored.automaticUpdateChecksEnabled)
         #expect(restored.moveShortcut == .commandOption)
-        #expect(changes == 9)
+        #expect(restored.dragOutAction == .move)
+        #expect(changes == 10)
         restored.language = .chinese
         #expect(AppSettings(defaults: defaults).language == .chinese)
         restored.language = .system
@@ -66,6 +69,48 @@ struct SettingsTests {
         #expect(!MoveDragShortcut.commandShift.matches(.command))
         #expect(!MoveDragShortcut.commandShift.matches([.command, .shift, .option]))
         #expect(MoveDragShortcut.commandOption.matches([.command, .option]))
+    }
+
+    @Test func dragOutShortcutReversesTheDefaultAction() {
+        let plainCopy = DragOutPlan(defaultAction: .copy, shortcutHeld: false)
+        #expect(plainCopy.operationMask == .copy)
+        #expect(!plainCopy.shouldReconcile(.copy))
+        let explicitMove = DragOutPlan(defaultAction: .copy, shortcutHeld: true)
+        #expect(explicitMove.operationMask == .move)
+        #expect(explicitMove.shouldReconcile(.copy))
+
+        // Copy-only apps must keep accepting plain drags when moving is the default.
+        let plainMove = DragOutPlan(defaultAction: .move, shortcutHeld: false)
+        #expect(plainMove.operationMask == [.move, .copy])
+        #expect(plainMove.shouldReconcile(.move))
+        #expect(!plainMove.shouldReconcile(.copy))
+        let explicitCopy = DragOutPlan(defaultAction: .move, shortcutHeld: true)
+        #expect(explicitCopy.operationMask == .copy)
+        #expect(!explicitCopy.shouldReconcile(.copy))
+    }
+
+    @Test func movesAreOfferedOnlyToFinder() {
+        #expect(DragOutTarget(bundleIdentifier: "com.apple.finder") == .finder)
+        #expect(DragOutTarget(bundleIdentifier: "com.apple.dock") == .otherApp)
+        #expect(DragOutTarget(bundleIdentifier: nil) == .unknown)
+
+        let plainMove = DragOutPlan(defaultAction: .move, shortcutHeld: false)
+        let explicitMove = DragOutPlan(defaultAction: .copy, shortcutHeld: true)
+        for target in [DragOutTarget.finder, .unknown] {
+            #expect(plainMove.operationMask(over: target) == [.move, .copy])
+            #expect(explicitMove.operationMask(over: target) == .move)
+            #expect(explicitMove.ignoresModifiers(over: target))
+        }
+        for plan in [plainMove, explicitMove] {
+            #expect(plan.operationMask(over: .otherApp) == .copy)
+            // AppKit applies the narrowed mask only while modifiers are honored.
+            #expect(!plan.ignoresModifiers(over: .otherApp))
+        }
+        let explicitCopy = DragOutPlan(defaultAction: .move, shortcutHeld: true)
+        for target in [DragOutTarget.finder, .otherApp] {
+            #expect(explicitCopy.operationMask(over: target) == .copy)
+            #expect(explicitCopy.ignoresModifiers(over: target))
+        }
     }
 
     @Test func systemLanguageUsesSupportedPreferencesAndOverridesWin() {

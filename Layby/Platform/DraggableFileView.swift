@@ -32,7 +32,9 @@ final class FileDragView<Content: View>: NSView, NSDraggingSource, ShelfFileSele
     private var activeItems: [ShelfItem] = []
     private var hasStarted = false
     private var deferredSelection = false
-    private var movingOriginals = false
+    private var plan = DragOutPlan(defaultAction: .copy, shortcutHeld: false)
+    private var dragTarget = DragOutTarget.unknown
+    private var hasCommittedOperations = false
 
     init(store: ShelfStore, scope: ShelfDragScope, settings: AppSettings? = nil, content: Content) {
         self.store = store
@@ -84,17 +86,16 @@ final class FileDragView<Content: View>: NSView, NSDraggingSource, ShelfFileSele
     }
 
     override func mouseDown(with event: NSEvent) {
-        let moveRequested = settings.moveShortcut.matches(event.modifierFlags)
-        if event.modifierFlags.contains(.control) && !moveRequested {
+        let shortcutHeld = settings.moveShortcut.matches(event.modifierFlags)
+        if event.modifierFlags.contains(.control) && !shortcutHeld {
             rightMouseDown(with: event)
             return
         }
         mouseDownEvent = event
         hasStarted = false
-        movingOriginals = false
         // A Command-click still changes selection on mouse-up. Deferring it
-        // lets a Command-drag preserve an existing multi-selection for moving.
-        deferredSelection = moveRequested
+        // lets a Command-drag preserve an existing multi-selection.
+        deferredSelection = shortcutHeld
         window?.makeFirstResponder(self)
         if let itemID, !deferredSelection {
             if event.modifierFlags.contains(.shift) {
@@ -114,16 +115,21 @@ final class FileDragView<Content: View>: NSView, NSDraggingSource, ShelfFileSele
         // user's Finder sort preference.
         let entries = store.dragItems(for: scope).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         guard !entries.isEmpty else { return }
-        let moveRequested = settings.moveShortcut.matches(event.modifierFlags)
-        if moveRequested && entries.contains(where: \.isManaged) {
-            store.notice = L10n.text("来源应用生成的临时文件不能移动原件；松开移动键后可复制拖出。")
-            return
+        var requested = DragOutPlan(defaultAction: settings.dragOutAction,
+                                    shortcutHeld: settings.moveShortcut.matches(event.modifierFlags))
+        if requested.action == .move && entries.contains(where: \.isManaged) {
+            guard !requested.isExplicit else {
+                store.notice = L10n.text("来源应用生成的临时文件不能移动原件；松开移动键后可复制拖出。")
+                return
+            }
+            // A default move must not make temporary files impossible to drag out.
+            requested.action = .copy
         }
         if deferredSelection, let itemID, !store.selection.contains(itemID) {
             store.select(itemID, extending: false)
         }
         activeItems = entries
-        movingOriginals = moveRequested
+        plan = requested
         let origin = convert(event.locationInWindow, from: nil)
         let columns = max(1, Int(ceil(sqrt(Double(entries.count)))))
         let spacing: CGFloat = 72
@@ -146,13 +152,14 @@ final class FileDragView<Content: View>: NSView, NSDraggingSource, ShelfFileSele
             return item
         }
         guard !draggingItems.isEmpty else { return }
-        if movingOriginals && draggingItems.count != entries.count {
+        if plan.action == .move && draggingItems.count != entries.count {
             activeItems.removeAll()
-            movingOriginals = false
             store.notice = L10n.text("部分文件无法提供给目标，移动已取消。")
             return
         }
         hasStarted = true
+        dragTarget = .unknown
+        hasCommittedOperations = false
         store.isDraggingOut = true
         let session = beginDraggingSession(with: draggingItems, event: event, source: self)
         session.animatesToStartingPositionsOnCancelOrFail = true
@@ -184,16 +191,25 @@ final class FileDragView<Content: View>: NSView, NSDraggingSource, ShelfFileSele
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        context == .outsideApplication ? (movingOriginals ? .move : .copy) : []
+        guard context == .outsideApplication else { return [] }
+        // The first answer is final for the whole drag, so it must not be narrowed.
+        guard hasCommittedOperations else {
+            hasCommittedOperations = true
+            return plan.operationMask
+        }
+        return plan.operationMask(over: dragTarget)
     }
-    func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { movingOriginals }
+    func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
+        // AppKit asks for modifiers and operations right after this callback.
+        if plan.action == .move { dragTarget = .current() }
+    }
+    func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { plan.ignoresModifiers(over: dragTarget) }
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         store.isDraggingOut = false
-        if movingOriginals { store.reconcileMovedDrag(activeItems, operation: operation) }
+        if plan.shouldReconcile(operation) { store.reconcileMovedDrag(activeItems, operation: operation) }
         activeItems.removeAll()
         mouseDownEvent = nil
         deferredSelection = false
-        movingOriginals = false
     }
     override func accessibilityPerformPress() -> Bool {
         guard let itemID else { return false }

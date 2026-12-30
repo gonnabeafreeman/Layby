@@ -45,6 +45,53 @@ enum MoveDragShortcut: String, CaseIterable, Identifiable {
     }
 }
 
+enum DragOutAction: String, CaseIterable, Identifiable {
+    case copy, move
+    var id: Self { self }
+    var title: String { self == .copy ? "复制" : "移动" }
+    var opposite: Self { self == .copy ? .move : .copy }
+}
+
+/// How one outbound drag should behave, fixed when the drag starts.
+struct DragOutPlan: Equatable {
+    var action: DragOutAction
+    /// The user held the shortcut, so Finder gets no other choice.
+    var isExplicit: Bool
+
+    init(defaultAction: DragOutAction, shortcutHeld: Bool) {
+        action = shortcutHeld ? defaultAction.opposite : defaultAction
+        isExplicit = shortcutHeld
+    }
+
+    /// AppKit commits these operations once, when the drag starts. Many apps accept only
+    /// copies, so a default move still offers one; an explicit move does not, because
+    /// Finder would otherwise copy to another disk.
+    var operationMask: NSDragOperation {
+        switch action {
+        case .copy: .copy
+        case .move: isExplicit ? .move : [.move, .copy]
+        }
+    }
+
+    /// Only Finder may move originals. AppKit asks again on every pointer movement and
+    /// turns a copy-only answer into a held Option key, which narrows the committed
+    /// operations for the current destination: a default move can only be copied, and an
+    /// explicit move is refused. It cannot add operations or withdraw the copy.
+    func operationMask(over target: DragOutTarget) -> NSDragOperation {
+        action == .move && target == .otherApp ? .copy : operationMask
+    }
+
+    /// Ignoring modifiers would also ignore the Option key described above.
+    func ignoresModifiers(over target: DragOutTarget) -> Bool {
+        isExplicit && !(action == .move && target == .otherApp)
+    }
+
+    /// Copying is a normal outcome of a default move, but not of an explicit one.
+    func shouldReconcile(_ operation: NSDragOperation) -> Bool {
+        action == .move && (isExplicit || operation.contains(.move))
+    }
+}
+
 struct HotKeyShortcut: Codable, Equatable {
     var keyCode: UInt32
     var modifiers: UInt32
@@ -76,6 +123,8 @@ final class AppSettings {
     var automaticUpdateChecksEnabled: Bool { didSet { save() } }
     var sensitivity: ShakeSensitivity { didSet { save() } }
     var modifier: DragModifier { didSet { save() } }
+    var dragOutAction: DragOutAction { didSet { save() } }
+    /// Held while dragging out to use the opposite of `dragOutAction`.
     var moveShortcut: MoveDragShortcut { didSet { save() } }
     var shortcut: HotKeyShortcut { didSet { save() } }
     var excludedBundleIDs: String { didSet { save() } }
@@ -97,6 +146,7 @@ final class AppSettings {
         automaticUpdateChecksEnabled = defaults.bool(forKey: "automaticUpdateChecksEnabled")
         sensitivity = ShakeSensitivity(rawValue: defaults.string(forKey: "sensitivity") ?? "") ?? .balanced
         modifier = DragModifier(rawValue: defaults.string(forKey: "modifier") ?? "") ?? .shift
+        dragOutAction = DragOutAction(rawValue: defaults.string(forKey: "dragOutAction") ?? "") ?? .copy
         moveShortcut = MoveDragShortcut(rawValue: defaults.string(forKey: "moveShortcut") ?? "") ?? .commandShift
         shortcut = defaults.data(forKey: "shortcut").flatMap { try? JSONDecoder().decode(HotKeyShortcut.self, from: $0) } ?? .standard
         excludedBundleIDs = defaults.string(forKey: "excludedBundleIDs") ?? ""
@@ -118,6 +168,7 @@ final class AppSettings {
         defaults.set(automaticUpdateChecksEnabled, forKey: "automaticUpdateChecksEnabled")
         defaults.set(sensitivity.rawValue, forKey: "sensitivity")
         defaults.set(modifier.rawValue, forKey: "modifier")
+        defaults.set(dragOutAction.rawValue, forKey: "dragOutAction")
         defaults.set(moveShortcut.rawValue, forKey: "moveShortcut")
         defaults.set(try? JSONEncoder().encode(shortcut), forKey: "shortcut")
         defaults.set(excludedBundleIDs, forKey: "excludedBundleIDs")
