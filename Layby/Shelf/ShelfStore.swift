@@ -70,6 +70,9 @@ final class ShelfStore {
     /// finish resizing before the new content is built.
     private(set) var displayedPresentation: ShelfPresentation = .stack
     @ObservationIgnored var onPresentationChange: ((Bool) -> Void)?
+    /// A completed move drag took the last shelf item. Copies, cancelled drags and
+    /// manual removals never report here, so an intentionally empty shelf stays open.
+    @ObservationIgnored var onEmptiedByMove: (() -> Void)?
     let folderBrowser = ShelfFolderBrowser()
     var gridColumnCount = 1
     @ObservationIgnored var onPreviewChange: (() -> Void)?
@@ -313,6 +316,7 @@ final class ShelfStore {
             } else {
                 self.notice = L10n.format("已移动 %d 个文件；其余原文件仍在原位置。", moved.count)
             }
+            if !rootIDs.isEmpty, self.items.isEmpty { self.onEmptiedByMove?() }
         }
     }
 

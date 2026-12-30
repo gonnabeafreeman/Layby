@@ -112,6 +112,8 @@ struct FolderBrowserTests {
         await settle(store)
         let childItem = try #require(store.visibleItems.first(where: { $0.name == "child.txt" }))
         try FileManager.default.copyItem(at: child, to: destination)
+        var emptied = false
+        store.onEmptiedByMove = { emptied = true }
 
         store.reconcileMovedDrag([childItem], operation: .move, attempts: 1)
         for _ in 0..<100 where FileManager.default.fileExists(atPath: child.path) || store.folderBrowser.isLoading {
@@ -120,6 +122,7 @@ struct FolderBrowserTests {
         await settle(store)
         #expect(store.items.map(\.id) == [rootID])
         #expect(store.visibleItems.map(\.name) == ["sibling.txt"])
+        #expect(!emptied)
         #expect(FileManager.default.fileExists(atPath: destination.path))
     }
 

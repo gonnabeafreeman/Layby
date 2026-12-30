@@ -202,6 +202,43 @@ struct FileLifecycleTests {
         #expect(FileManager.default.fileExists(atPath: destination.path))
     }
 
+    @Test func onlyAMoveThatEmptiesTheShelfReportsIt() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = ["a.txt", "b.txt"].map { root.appendingPathComponent($0) }
+        for file in files { try Data(file.lastPathComponent.utf8).write(to: file) }
+        let store = ShelfStore(managedFiles: ManagedFileStore(root: root.appendingPathComponent("managed")),
+                               noticeDuration: .seconds(10))
+        var emptied = 0
+        store.onEmptiedByMove = { emptied += 1 }
+        store.add(files)
+        await settle(store)
+        let first = try #require(store.items.first)
+        let last = try #require(store.items.last)
+
+        store.reconcileMovedDrag([first, last], operation: .copy, attempts: 1)
+        store.reconcileMovedDrag([first, last], operation: [], attempts: 1)
+        store.notice = nil
+        store.reconcileMovedDrag([first], operation: .move, attempts: 1)
+        // The notice is published after removal, once reconciliation has settled.
+        for _ in 0..<100 where store.notice == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.items.map(\.id) == [last.id])
+        #expect(emptied == 0)
+
+        store.reconcileMovedDrag([last], operation: .move, attempts: 1)
+        for _ in 0..<100 where emptied == 0 { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.items.isEmpty)
+        #expect(emptied == 1)
+
+        let kept = root.appendingPathComponent("kept.txt")
+        try Data("kept".utf8).write(to: kept)
+        store.add([kept])
+        await settle(store)
+        store.remove(Set(store.items.map(\.id)))
+        #expect(store.items.isEmpty)
+        #expect(emptied == 1)
+    }
+
     @Test func moveDragDoesNotDeleteAReplacementAtTheOldPath() async throws {
         let root = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

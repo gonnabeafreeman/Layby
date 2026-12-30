@@ -54,6 +54,7 @@ final class AppCoordinator: NSObject, NSWindowDelegate {
             self?.automaticPresentation = false
             self?.dragActivityChanged(false)
         }
+        store.onEmptiedByMove = { [weak self] in self?.hideEmptiedShelf() }
         shelf.onHide = { [weak self] in self?.pendingHide?.cancel(); self?.notch.hide() }
         shelf.onCollapse = { [weak self] in
             self?.automaticPresentation = false
@@ -132,6 +133,16 @@ final class AppCoordinator: NSObject, NSWindowDelegate {
                 }
             }
         }
+    }
+
+    private func hideEmptiedShelf() {
+        // Move reconciliation can finish seconds after the drop. If another file is
+        // already on its way here, keep the target and let that drag's end decide.
+        guard !observation.isTracking, !store.isDropTargeted else {
+            automaticPresentation = true
+            return
+        }
+        shelf.hide()
     }
 
     private func applySettings() {
